@@ -22,7 +22,7 @@
 
 ## Установка
 
-1. Откройте раздел [Releases](https://github.com/void-exception/YandexMusicMini/releases) и скачайте последний `YandexMusicMini.zip`.
+1. Откройте раздел [Releases](https://github.com/void-exception/yandex-music-mini/releases) и скачайте последний `YandexMusicMini.zip`.
 2. Распакуйте архив и перетащите `YandexMusicMini.app` в папку **Программы**.
 3. Запустите приложение.
 
