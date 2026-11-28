@@ -18,6 +18,7 @@ struct MenuBarPanelView: View {
 
     /// Position set by the user's seek, until the player reports a newer one.
     @State private var seekOverride: (value: Double, at: Date)?
+    @State private var showSettings = false
 
     private let corner: CGFloat = 18
 
@@ -36,7 +37,13 @@ struct MenuBarPanelView: View {
 
     var body: some View {
         Group {
-            if showPlayer { player } else { emptyState }
+            if showSettings {
+                SettingsView(likes: likes) { showSettings = false }
+            } else if showPlayer {
+                player
+            } else {
+                emptyState
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -45,6 +52,7 @@ struct MenuBarPanelView: View {
 //        .panelGlass(cornerRadius: corner)
 //        .padding(6)
         .animation(.smooth(duration: 0.25), value: showPlayer)
+        .animation(.smooth(duration: 0.25), value: showSettings)
         .task(id: trackKey) {
             seekOverride = nil
             await likes.trackChanged(title: vm.track?.title, artist: vm.track?.artist)
@@ -91,7 +99,11 @@ struct MenuBarPanelView: View {
 
     private var likeButton: some View {
         Button {
-            Task { await likes.toggleLike() }
+            if likes.hasToken {
+                Task { await likes.toggleLike() }
+            } else {
+                showSettings = true
+            }
         } label: {
             Image(systemName: likes.isLiked ? "heart.fill" : "heart")
                 .font(.system(size: 14, weight: .medium))
@@ -101,11 +113,34 @@ struct MenuBarPanelView: View {
         }
         .buttonStyle(HoverCircleStyle(size: 28))
         .disabled(likes.isBusy)
-        .help(likes.lastError ?? (likes.isLiked ? "Убрать из избранного" : "Добавить в избранное"))
+        .help(!likes.hasToken
+              ? "Подключите аккаунт Яндекса, чтобы добавлять в избранное"
+              : (likes.lastError ?? (likes.isLiked ? "Убрать из избранного" : "Добавить в избранное")))
         .accessibilityLabel(likes.isLiked ? "Убрать из избранного" : "Добавить в избранное")
     }
 
+    private var settingsButton: some View {
+        Button { showSettings = true } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(HoverCircleStyle(size: 24))
+        .help("Настройки")
+        .accessibilityLabel("Настройки")
+    }
+
     private var controls: some View {
+        ZStack {
+            playbackButtons
+            HStack {
+                Spacer()
+                settingsButton
+            }
+        }
+    }
+
+    private var playbackButtons: some View {
         HStack(spacing: 16) {
             Button { bridge.prevTrack() } label: {
                 Image(systemName: "backward.fill").font(.system(size: 14))
@@ -144,6 +179,7 @@ struct MenuBarPanelView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            settingsButton
         }
     }
 
@@ -160,6 +196,94 @@ struct MenuBarPanelView: View {
                 .opacity(0.35)
                 .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                 .transition(.opacity)
+        }
+    }
+}
+
+// MARK: - Settings (Yandex account token + quit)
+
+private struct SettingsView: View {
+    @ObservedObject var likes: YMLikeService
+    let onClose: () -> Void
+
+    @State private var input = ""
+    @State private var status: String?
+    @State private var saving = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Настройки")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(HoverCircleStyle(size: 22))
+                .accessibilityLabel("Закрыть настройки")
+            }
+
+            if likes.hasToken {
+                Label("Аккаунт Яндекса подключён", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.green)
+
+                Button("Отключить аккаунт", role: .destructive) { likes.removeToken() }
+                    .controlSize(.small)
+            } else {
+                Text("Для «Избранного» подключите аккаунт: откройте страницу входа, войдите и скопируйте адрес страницы, куда вас перенаправит, целиком.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("Открыть вход Яндекса") { NSWorkspace.shared.open(YMTokenStore.authURL) }
+                    .controlSize(.small)
+
+                SecureField("Вставьте адрес или токен", text: $input)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .onSubmit { save() }
+
+                HStack(spacing: 6) {
+                    if let status {
+                        Text(status)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                    if saving { ProgressView().controlSize(.small) }
+                    Button("Сохранить") { save() }
+                        .controlSize(.small)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(input.isEmpty || saving)
+                }
+            }
+
+            Divider().padding(.vertical, 2)
+
+            Button("Выйти из YandexMusicMini") { NSApp.terminate(nil) }
+                .buttonStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func save() {
+        guard !input.isEmpty, !saving else { return }
+        saving = true
+        status = nil
+        Task {
+            let error = await likes.setToken(input)
+            saving = false
+            if let error {
+                status = error
+            } else {
+                input = ""
+                onClose()
+            }
         }
     }
 }

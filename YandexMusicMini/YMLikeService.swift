@@ -5,6 +5,9 @@
 //  "Add to favorites" via the (unofficial) Yandex Music API, because Yandex
 //  Music desktop ignores the system "like" command.
 //
+//  The OAuth token is entered by the user in the panel settings and stored in
+//  the Keychain (see YMTokenStore). No token in the source code.
+//
 //  Flow: current track (artist + title) -> search -> trackId:albumId ->
 //  POST /users/{uid}/likes/tracks/add-multiple  (or /remove).
 //
@@ -16,29 +19,79 @@ import Combine
 final class YMLikeService: ObservableObject {
     static let shared = YMLikeService()
 
-    /// OAuth token of YOUR Yandex account. Do not publish it anywhere.
-    static let oauthToken = "y0__wgBEN2Lz50GGN74BiDS_aaAGjC1m--mCF3aPTHtaM644MEUJZdqo6FA8xeX"
-
     @Published private(set) var isLiked   = false
     @Published private(set) var isBusy    = false
     @Published private(set) var lastError: String?
+    @Published private(set) var hasToken  = false
 
     private let base = URL(string: "https://api.music.yandex.net")!
+    private var token: String?
     private var uid: Int?
     private var likedIDs: Set<String>?       // track IDs from your likes
     private var currentKey: String?          // "artist|title"
     private var currentTrackID: String?      // "trackId:albumId"
+    private var lastTitle: String?
+    private var lastArtist: String?
 
-    private init() {}
+    private init() {
+        token = YMTokenStore.load()
+        hasToken = token != nil
+    }
 
-    private var hasToken: Bool {
-        !Self.oauthToken.isEmpty && Self.oauthToken != "PASTE_TOKEN_HERE"
+    // MARK: - Token management
+
+    /// Checks the token against the API and saves it. Returns nil on success, or an error text.
+    func setToken(_ input: String) async -> String? {
+        let candidate = YMTokenStore.extract(from: input)
+        guard !candidate.isEmpty else { return "Вставьте токен" }
+
+        let previous = token
+        token = candidate
+        resetAccountCache()
+        do {
+            try await ensureAccount()
+        } catch {
+            token = previous
+            resetAccountCache()
+            return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+
+        guard YMTokenStore.save(candidate) else {
+            token = previous
+            resetAccountCache()
+            return "Не удалось сохранить токен в связку ключей"
+        }
+
+        hasToken = true
+        lastError = nil
+        currentKey = nil
+        await trackChanged(title: lastTitle, artist: lastArtist)
+        return nil
+    }
+
+    func removeToken() {
+        YMTokenStore.delete()
+        token = nil
+        hasToken = false
+        resetAccountCache()
+        currentTrackID = nil
+        currentKey = nil
+        isLiked = false
+        lastError = nil
+    }
+
+    private func resetAccountCache() {
+        uid = nil
+        likedIDs = nil
     }
 
     // MARK: - Public
 
     /// Call whenever the playing track changes.
     func trackChanged(title: String?, artist: String?) async {
+        lastTitle = title
+        lastArtist = artist
+
         guard let title, !title.isEmpty else {
             currentKey = nil; currentTrackID = nil; isLiked = false
             return
@@ -49,7 +102,7 @@ final class YMLikeService: ObservableObject {
         currentTrackID = nil
         isLiked = false
 
-        guard hasToken else { lastError = "Не задан OAuth-токен"; return }
+        guard hasToken else { lastError = "Подключите аккаунт Яндекса в настройках"; return }
 
         do {
             try await ensureAccount()
@@ -70,7 +123,7 @@ final class YMLikeService: ObservableObject {
 
     func toggleLike() async {
         guard !isBusy else { return }
-        guard hasToken else { lastError = "Не задан OAuth-токен"; return }
+        guard hasToken else { lastError = "Подключите аккаунт Яндекса в настройках"; return }
         guard let uid, let id = currentTrackID else { return }
 
         let newValue = !isLiked
@@ -147,13 +200,15 @@ final class YMLikeService: ObservableObject {
                          method: String = "GET",
                          query: [URLQueryItem] = [],
                          form: [String: String]? = nil) async throws -> Any {
+        guard let token, !token.isEmpty else { throw YMError.badToken }
+
         var comps = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { comps.queryItems = query }
 
         var req = URLRequest(url: comps.url!)
         req.httpMethod = method
         req.timeoutInterval = 15
-        req.setValue("OAuth \(Self.oauthToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("OAuth \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("YandexMusicAndroid/24023621", forHTTPHeaderField: "X-Yandex-Music-Client")
 
         if let form {
